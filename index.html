@@ -1,222 +1,423 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
-  <title>Multiplayer Chess (Apps Script + GitHub)</title>
-  <style>
-    body { font-family: sans-serif; text-align: center; }
-    canvas { border: 2px solid #333; margin: 20px; }
-    input, button { padding: 8px; margin: 5px; }
-    #status { font-weight: bold; margin: 10px; }
-  </style>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Multiplayer Chess · GitHub Pages + Apps Script</title>
+    <style>
+        * {
+            user-select: none;
+        }
+        body {
+            background: #2c3e2f;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            margin: 0;
+            padding: 20px;
+        }
+        .game-container {
+            background: #3b2e24;
+            padding: 25px;
+            border-radius: 28px;
+            box-shadow: 0 20px 35px rgba(0,0,0,0.3);
+        }
+        .board-wrapper {
+            background: #deb887;
+            padding: 10px;
+            border-radius: 12px;
+            display: inline-block;
+        }
+        canvas {
+            display: block;
+            margin: 0 auto;
+            border-radius: 8px;
+            box-shadow: 0 0 0 2px #c9a87b, 0 10px 20px rgba(0,0,0,0.2);
+            cursor: pointer;
+        }
+        .info-panel {
+            margin-top: 20px;
+            background: #e8dcc0;
+            padding: 15px 20px;
+            border-radius: 20px;
+            color: #2c1e12;
+            font-weight: bold;
+            text-align: center;
+        }
+        .status {
+            font-size: 1.2rem;
+            background: #2c1e12;
+            display: inline-block;
+            padding: 6px 18px;
+            border-radius: 40px;
+            color: #f5e7d9;
+            margin-bottom: 12px;
+        }
+        .controls {
+            display: flex;
+            gap: 12px;
+            justify-content: center;
+            margin: 15px 0 10px;
+            flex-wrap: wrap;
+        }
+        input, button {
+            font-size: 1rem;
+            padding: 8px 16px;
+            border-radius: 60px;
+            border: none;
+            font-weight: bold;
+        }
+        input {
+            background: #fff3e0;
+            text-align: center;
+            width: 140px;
+        }
+        button {
+            background: #2c5e2f;
+            color: white;
+            cursor: pointer;
+            transition: 0.1s linear;
+            box-shadow: 0 2px 5px rgba(0,0,0,0.2);
+        }
+        button:hover {
+            background: #1f4521;
+            transform: scale(0.97);
+        }
+        .turn-indicator {
+            background: #aa7c58;
+            padding: 5px 12px;
+            border-radius: 30px;
+            display: inline-block;
+            font-size: 0.9rem;
+        }
+        footer {
+            font-size: 0.7rem;
+            margin-top: 12px;
+            opacity: 0.8;
+        }
+    </style>
+    <!-- Chess engine -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js"></script>
 </head>
 <body>
-  <h1>Multiplayer Chess</h1>
-  <div>
-    <input type="text" id="gameIdInput" placeholder="Game ID (e.g., abc123)">
-    <button id="joinBtn">Join Game</button>
-    <button id="createBtn">Create New Game</button>
-  </div>
-  <canvas id="chessCanvas" width="400" height="400"></canvas>
-  <div id="status">Waiting for game...</div>
+<div class="game-container">
+    <div class="board-wrapper">
+        <canvas id="chessCanvas" width="480" height="480"></canvas>
+    </div>
+    <div class="info-panel">
+        <div class="status" id="gameStatus">⚡ Connect to game</div>
+        <div class="controls">
+            <input type="text" id="gameIdInput" placeholder="Game ID (abc123)" autocomplete="off">
+            <button id="createBtn">✨ Create New Game</button>
+            <button id="joinBtn">🔗 Join Game</button>
+        </div>
+        <div id="turnDisplay" class="turn-indicator">—</div>
+        <footer>🔁 Polling every 1.5s | you are <span id="playerColorBadge">?</span></footer>
+    </div>
+</div>
 
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js"></script>
-  <script>
-    // ----- CONFIGURATION -----
-    const BACKEND_URL = "https://script.google.com/macros/s/AKfycby4Mr580n-Zne3aEfLD4MvDvXe5EnkQQ9MlyUKmhGrJKDJdqmrWxOMgZDJjTfY7RThc/exec";  // <-- PASTE YOUR DEPLOYED URL
-    let gameId = null;
-    let myColor = null;        // "white" or "black"
-    let game = null;           // chess.js instance
-    let boardState = null;     // last known FEN
+<script>
+    // ========================= CONFIGURATION =========================
+    // 👇 REPLACE WITH YOUR GOOGLE APPS SCRIPT WEB APP URL
+    const BACKEND_URL = "https://script.google.com/macros/s/AKfycby4Mr580n-Zne3aEfLD4MvDvXe5EnkQQ9MlyUKmhGrJKDJdqmrWxOMgZDJjTfY7RThc/exec";   // example: "https://script.google.com/macros/s/.../exec"
+    
+    // ========================= GLOBALS =========================
+    let gameId = null;            // current room id
+    let myColor = null;           // "white" or "black"
+    let game = null;              // chess.js instance
+    let selectedSquare = null;    // { row, col, square }
     let pollingInterval = null;
-    let selectedSquare = null;
-
-    // Canvas drawing
+    let lastKnownFEN = "";        // to avoid unnecessary redraws
+    
+    // canvas refs
     const canvas = document.getElementById("chessCanvas");
     const ctx = canvas.getContext("2d");
-    const tileSize = 50; // 400/8
-
+    const tileSize = 60;          // 480 / 8
+    
+    // DOM elements
+    const statusDiv = document.getElementById("gameStatus");
+    const turnDisplaySpan = document.getElementById("turnDisplay");
+    const colorBadge = document.getElementById("playerColorBadge");
+    
+    // ========================= CHESSBOARD DRAWING =========================
+    const pieceSymbols = {
+        'k': '♔', 'q': '♕', 'r': '♖', 'b': '♗', 'n': '♘', 'p': '♙',
+        'K': '♚', 'Q': '♛', 'R': '♜', 'B': '♝', 'N': '♞', 'P': '♟'
+    };
+    
     function drawBoard() {
-      const pieces = {
-        'k': '♔','q': '♕','r': '♖','b': '♗','n': '♘','p': '♙',
-        'K': '♚','Q': '♛','R': '♜','B': '♝','N': '♞','P': '♟'
-      };
-      for (let row = 0; row < 8; row++) {
-        for (let col = 0; col < 8; col++) {
-          const x = col * tileSize;
-          const y = row * tileSize;
-          ctx.fillStyle = (row + col) % 2 === 0 ? "#f0d9b5" : "#b58863";
-          ctx.fillRect(x, y, tileSize, tileSize);
-          if (selectedSquare && selectedSquare.row === row && selectedSquare.col === col) {
-            ctx.fillStyle = "rgba(0,255,0,0.4)";
-            ctx.fillRect(x, y, tileSize, tileSize);
-          }
-          const piece = boardState ? game.get(pieceAt(row, col)) : null;
-          if (piece) {
-            ctx.font = `${tileSize * 0.7}px Arial`;
-            ctx.fillStyle = piece.color === 'w' ? "#fff" : "#000";
-            ctx.shadowBlur = 0;
-            ctx.fillText(pieces[piece.type === 'k' ? (piece.color === 'w' ? 'K' : 'k') :
-                                   piece.type === 'q' ? (piece.color === 'w' ? 'Q' : 'q') :
-                                   piece.type === 'r' ? (piece.color === 'w' ? 'R' : 'r') :
-                                   piece.type === 'b' ? (piece.color === 'w' ? 'B' : 'b') :
-                                   piece.type === 'n' ? (piece.color === 'w' ? 'N' : 'n') :
-                                   (piece.color === 'w' ? 'P' : 'p')], 
-                         x + tileSize/3, y + tileSize/1.3);
-          }
+        if (!game) return;
+        const board = game.board();
+        for (let row = 0; row < 8; row++) {
+            for (let col = 0; col < 8; col++) {
+                const x = col * tileSize;
+                const y = row * tileSize;
+                // square color
+                const isLight = (row + col) % 2 === 0;
+                ctx.fillStyle = isLight ? "#f0d9b5" : "#b58863";
+                ctx.fillRect(x, y, tileSize, tileSize);
+                
+                // highlight selected square
+                if (selectedSquare && selectedSquare.row === row && selectedSquare.col === col) {
+                    ctx.fillStyle = "rgba(80, 200, 80, 0.5)";
+                    ctx.fillRect(x, y, tileSize, tileSize);
+                }
+                
+                // draw piece
+                const piece = board[row][col];
+                if (piece) {
+                    let key = piece.type;
+                    if (piece.color === 'w') key = key.toUpperCase();
+                    const symbol = pieceSymbols[key] || (piece.color === 'w' ? '♙' : '♟');
+                    ctx.font = `500 ${tileSize * 0.55}px 'Segoe UI', 'Arial'`;
+                    ctx.fillStyle = piece.color === 'w' ? "#ffffff" : "#222222";
+                    ctx.shadowBlur = 0;
+                    ctx.fillText(symbol, x + tileSize * 0.22, y + tileSize * 0.75);
+                }
+            }
         }
-      }
     }
-
-    function pieceAt(row, col) {
-      const file = String.fromCharCode(97 + col);
-      const rank = 8 - row;
-      return file + rank;
-    }
-
-    function refreshBoard() {
-      if (!game) return;
-      boardState = game.fen();
-      drawBoard();
-    }
-
-    // API calls
-    async function apiCall(action, payload) {
-      const res = await fetch(BACKEND_URL, {
-        method: "POST",
-        mode: "cors",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action, gameId, ...payload })
-      });
-      return res.json();
-    }
-
-    async function createGame() {
-      gameId = Math.random().toString(36).substring(2, 8);
-      const data = await apiCall("create", { whitePlayer: "player1", blackPlayer: "player2" });
-      if (data.error) return alert(data.error);
-      myColor = "white";
-      initGameWithId(gameId);
-    }
-
-    async function joinGame() {
-      const inputId = document.getElementById("gameIdInput").value.trim();
-      if (!inputId) return alert("Enter Game ID");
-      gameId = inputId;
-      const data = await apiCall("get");
-      if (data.error) return alert("Game not found");
-      // First player to join is white? We'll just assign based on who joins first.
-      // For simplicity, first player to create is white, second joiner becomes black.
-      // We need to know if this game already has a white player. For a real app, store player colors.
-      // Simplified: The creator is white, the first joiner is black.
-      // We'll store a simple flag. Let's extend backend later, but for demo:
-      // We'll assume you know your color from the game creation. For joining, you are black.
-      if (!data.whitePlayer || data.whitePlayer === "player1") {
-        // no white yet? Actually create set whitePlayer. For join, we'll set black.
-      }
-      myColor = "black";
-      initGameWithId(gameId);
-    }
-
-    async function initGameWithId(id) {
-      gameId = id;
-      document.getElementById("gameIdInput").value = gameId;
-      await fetchGameState();
-      startPolling();
-      document.getElementById("status").innerText = `Game ${gameId} - You are ${myColor}`;
-    }
-
-    async function fetchGameState() {
-      const data = await apiCall("get");
-      if (data.error) {
-        console.error(data.error);
-        return;
-      }
-      if (!game) {
-        game = new Chess(data.fen);
-      } else {
-        game.load(data.fen);
-      }
-      refreshBoard();
-      // update turn display
-      const turn = data.turn;
-      const yourTurn = (turn === myColor);
-      document.getElementById("status").innerHTML = `
-        Game: ${gameId}<br>
-        Turn: ${turn}<br>
-        ${yourTurn ? "Your move" : "Waiting for opponent..."}
-      `;
-    }
-
-    function startPolling() {
-      if (pollingInterval) clearInterval(pollingInterval);
-      pollingInterval = setInterval(fetchGameState, 1500);
-    }
-
-    async function makeMove(move) {
-      if (!game) return;
-      if (game.turn() !== myColor[0]) {
-        alert("Not your turn");
-        return false;
-      }
-      const moveObj = game.move(move);
-      if (!moveObj) return false;
-      const newFen = game.fen();
-      const result = await apiCall("move", { fen: newFen, move: move.san, player: myColor });
-      if (result.error) {
-        // revert locally
-        game.undo();
-        refreshBoard();
-        alert(result.error);
-        return false;
-      }
-      refreshBoard();
-      await fetchGameState(); // immediate sync
-      return true;
-    }
-
-    // Canvas click handling
-    canvas.addEventListener("click", (e) => {
-      if (!game || !myColor) return;
-      if (game.turn() !== myColor[0]) {
-        alert("Not your turn");
-        return;
-      }
-      const rect = canvas.getBoundingClientRect();
-      const scaleX = canvas.width / rect.width;
-      const scaleY = canvas.height / rect.height;
-      const mouseX = (e.clientX - rect.left) * scaleX;
-      const mouseY = (e.clientY - rect.top) * scaleY;
-      const col = Math.floor(mouseX / tileSize);
-      const row = Math.floor(mouseY / tileSize);
-      if (col < 0 || col > 7 || row < 0 || row > 7) return;
-      const square = pieceAt(row, col);
-
-      if (selectedSquare === null) {
-        // select piece if it belongs to current player
-        const piece = game.get(square);
-        if (piece && piece.color === myColor[0]) {
-          selectedSquare = { row, col, square };
-          drawBoard();
-        }
-      } else {
-        // try to move
-        const from = selectedSquare.square;
-        const to = square;
-        const move = game.move({ from, to, promotion: 'q' }); // auto-queen for simplicity
-        if (move) {
-          makeMove(move).then(() => {
-            selectedSquare = null;
+    
+    function refreshBoardUI() {
+        if (!game) return;
+        const currentFEN = game.fen();
+        if (currentFEN !== lastKnownFEN) {
+            lastKnownFEN = currentFEN;
             drawBoard();
-          });
-        } else {
-          selectedSquare = null;
-          drawBoard();
         }
-      }
-    });
-
-    document.getElementById("createBtn").onclick = createGame;
-    document.getElementById("joinBtn").onclick = joinGame;
-  </script>
+    }
+    
+    // convert (row, col) to chess square like "e2"
+    function coordToSquare(row, col) {
+        const files = "abcdefgh";
+        const ranks = "87654321";
+        return files[col] + ranks[row];
+    }
+    
+    // ========================= API COMMUNICATION (NO CORS PREFLIGHT) =========================
+    async function apiCall(action, extraData = {}) {
+        const payload = JSON.stringify({
+            action: action,
+            gameId: gameId,
+            ...extraData
+        });
+        
+        try {
+            const response = await fetch(BACKEND_URL, {
+                method: "POST",
+                mode: "cors",
+                headers: { "Content-Type": "text/plain" },   // ← prevents OPTIONS preflight
+                body: payload
+            });
+            if (!response.ok) {
+                throw new Error(`HTTP ${response.status}`);
+            }
+            const text = await response.text();
+            return JSON.parse(text);
+        } catch (err) {
+            console.error("API call failed:", err);
+            return { error: "Network or CORS issue. Check backend URL & redeploy Apps Script." };
+        }
+    }
+    
+    // ========================= GAME LOGIC & SYNC =========================
+    async function fetchFullGameState() {
+        if (!gameId) return null;
+        const data = await apiCall("get");
+        if (data.error) {
+            statusDiv.innerText = "⚠️ " + data.error;
+            return null;
+        }
+        // data contains: fen, turn, whitePlayer, blackPlayer, lastMove
+        if (!game) {
+            game = new Chess(data.fen);
+        } else {
+            // only reload if FEN changed
+            const newFEN = data.fen;
+            if (game.fen() !== newFEN) {
+                game.load(newFEN);
+                lastKnownFEN = newFEN;
+                drawBoard();
+            }
+        }
+        // update turn display
+        const turn = data.turn || "white";
+        const yourTurn = (myColor && turn === myColor);
+        turnDisplaySpan.innerHTML = `⚙️ Turn: ${turn.toUpperCase()}  ${yourTurn ? "👈 YOUR MOVE" : "waiting..."}`;
+        
+        const statusMessage = gameId ? `🎲 Game: ${gameId} &nbsp;|&nbsp; ${turn === myColor ? "Your turn" : "Opponent's turn"}` : "⚡ Ready";
+        statusDiv.innerHTML = statusMessage;
+        refreshBoardUI();
+        return data;
+    }
+    
+    async function submitMove(moveSan, newFen) {
+        const result = await apiCall("move", {
+            fen: newFen,
+            move: moveSan,
+            player: myColor
+        });
+        if (result.error) {
+            alert("❌ " + result.error);
+            // revert the local move (already applied optimistically? we'll revert)
+            game.undo();
+            refreshBoardUI();
+            return false;
+        }
+        // success: fetch latest state
+        await fetchFullGameState();
+        return true;
+    }
+    
+    // handle player move attempt
+    async function tryMove(fromSquare, toSquare) {
+        if (!game || !myColor) {
+            alert("No active game or color not assigned.");
+            return false;
+        }
+        if (game.turn() !== myColor[0]) {
+            alert("It's not your turn!");
+            return false;
+        }
+        const moveObj = game.move({
+            from: fromSquare,
+            to: toSquare,
+            promotion: 'q'     // auto-queen for simplicity
+        });
+        if (!moveObj) {
+            alert("Invalid move");
+            return false;
+        }
+        // move is valid on client side → send to backend
+        const success = await submitMove(moveObj.san, game.fen());
+        if (!success) {
+            // move already reverted inside submitMove on error
+            refreshBoardUI();
+        } else {
+            selectedSquare = null;
+            refreshBoardUI();
+        }
+        return success;
+    }
+    
+    // ========================= GAME CREATION / JOINING =========================
+    async function createGame() {
+        const newGameId = Math.random().toString(36).substring(2, 8);
+        gameId = newGameId;
+        const data = await apiCall("create", { whitePlayer: "white", blackPlayer: "black" });
+        if (data.error) {
+            alert("Creation failed: " + data.error);
+            gameId = null;
+            return;
+        }
+        myColor = "white";
+        colorBadge.innerText = "♔ White";
+        game = new Chess(data.fen || "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
+        lastKnownFEN = game.fen();
+        drawBoard();
+        document.getElementById("gameIdInput").value = gameId;
+        startPolling();
+        await fetchFullGameState();
+        statusDiv.innerText = `✨ Game created: ${gameId} (you are White)`;
+    }
+    
+    async function joinGame() {
+        const inputId = document.getElementById("gameIdInput").value.trim();
+        if (!inputId) {
+            alert("Enter a game ID to join");
+            return;
+        }
+        gameId = inputId;
+        const data = await apiCall("get");
+        if (data.error) {
+            alert("Game not found: " + data.error);
+            gameId = null;
+            return;
+        }
+        // check if the game already has a white player? but we assign "black" for simplicity
+        myColor = "black";
+        colorBadge.innerText = "♚ Black";
+        game = new Chess(data.fen);
+        lastKnownFEN = game.fen();
+        drawBoard();
+        startPolling();
+        await fetchFullGameState();
+        statusDiv.innerText = `🔗 Joined game ${gameId} as Black`;
+    }
+    
+    function startPolling() {
+        if (pollingInterval) clearInterval(pollingInterval);
+        pollingInterval = setInterval(() => {
+            if (gameId) fetchFullGameState();
+        }, 1500);
+    }
+    
+    // ========================= CANVAS CLICK HANDLER =========================
+    function handleCanvasClick(e) {
+        if (!game || !myColor) {
+            alert("Create or join a game first.");
+            return;
+        }
+        if (game.turn() !== myColor[0]) {
+            alert("It's opponent's turn.");
+            return;
+        }
+        const rect = canvas.getBoundingClientRect();
+        const scaleX = canvas.width / rect.width;
+        const scaleY = canvas.height / rect.height;
+        const mouseX = (e.clientX - rect.left) * scaleX;
+        const mouseY = (e.clientY - rect.top) * scaleY;
+        const col = Math.floor(mouseX / tileSize);
+        const row = Math.floor(mouseY / tileSize);
+        if (row < 0 || row > 7 || col < 0 || col > 7) return;
+        
+        const clickedSquare = coordToSquare(row, col);
+        
+        // no square selected yet
+        if (selectedSquare === null) {
+            const piece = game.get(clickedSquare);
+            if (piece && piece.color === myColor[0]) {
+                selectedSquare = { row, col, square: clickedSquare };
+                drawBoard();
+            } else {
+                // invalid selection: maybe opponent piece or empty
+                if (piece && piece.color !== myColor[0]) alert("That's not your piece");
+                else if (!piece) alert("Empty square");
+            }
+        } else {
+            // we have a selected piece → try to move
+            const from = selectedSquare.square;
+            const to = clickedSquare;
+            tryMove(from, to);
+            selectedSquare = null;  // clear after attempt (even if move failed)
+            drawBoard();
+        }
+    }
+    
+    canvas.addEventListener("click", handleCanvasClick);
+    
+    // reset selection when clicking outside the board? ignore.
+    document.getElementById("createBtn").onclick = () => { if (pollingInterval) clearInterval(pollingInterval); createGame(); };
+    document.getElementById("joinBtn").onclick = () => { if (pollingInterval) clearInterval(pollingInterval); joinGame(); };
+    
+    // initial draw empty board (light & dark squares only)
+    (function drawEmptyBoard() {
+        for (let row = 0; row < 8; row++) {
+            for (let col = 0; col < 8; col++) {
+                const isLight = (row + col) % 2 === 0;
+                ctx.fillStyle = isLight ? "#f0d9b5" : "#b58863";
+                ctx.fillRect(col * tileSize, row * tileSize, tileSize, tileSize);
+            }
+        }
+    })();
+    
+    // small help: if no backend URL configured yet
+    if (BACKEND_URL === "YOUR_APPS_SCRIPT_URL_HERE") {
+        statusDiv.innerText = "⚠️ Please set BACKEND_URL in the HTML code (your Apps Script web app URL)";
+        colorBadge.innerText = "?";
+    }
+</script>
 </body>
 </html>
